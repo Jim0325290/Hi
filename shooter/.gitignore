@@ -1,0 +1,6 @@
+# 建置產物與工具不要上傳到公開儲存庫
+build/
+tools/
+archpkg/
+*.pkg.tar.zst
+project/.godot/
