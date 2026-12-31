@@ -1,0 +1,91 @@
+name: Build unsigned iOS IPA (TrollStore test)
+
+# 在 GitHub 的 macOS runner 上編譯未簽名 IPA，給 iPhone 6s Plus（iOS 15.8）
+# 用 TrollStore（巨魔商店）安裝測試。不需要 Apple 開發者帳號、不需要任何密碼或 token。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "shooter/project/**"
+      - ".github/workflows/ios-ipa.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-ipa:
+    # macos-14 的 Xcode 仍支援 IPHONEOS_DEPLOYMENT_TARGET = 14.0
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Godot 4.8-stable (official) and verify SHA512
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/godotengine/godot/releases/download/4.8-stable"
+          curl -L --fail -o Godot_macos.zip "$BASE/Godot_v4.8-stable_macos.arm64.zip"
+          curl -L --fail -o templates.tpz "$BASE/Godot_v4.8-stable_export_templates.tpz"
+          echo "3df1db4f3b3ecfaf9d759166e3129881a3cf88e3c2ad9190cbd6d7831c42826aa13aa468e71d83c27368c6fabd0f5689b6902ce3ce350e60a04ac081ae8991b5  Godot_macos.zip" | shasum -a 512 -c -
+          echo "1a9f118018565249d83751c9278940b08c1c00bf5c02951a55741a122cefed497fe7178832ec3818b3887f7adab03b0e4f07b0526080325292d2a08679f7e307  templates.tpz" | shasum -a 512 -c -
+
+      - name: Install Godot and export templates
+        run: |
+          set -euo pipefail
+          unzip -q Godot_macos.zip
+          GODOT_APP="$(find . -maxdepth 2 -name 'Godot*.app' | head -n 1)"
+          echo "GODOT_BIN=$PWD/$GODOT_APP/Contents/MacOS/Godot" >> "$GITHUB_ENV"
+          TEMPLATES_DIR="$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
+          mkdir -p "$TEMPLATES_DIR"
+          unzip -q templates.tpz -d templates_extract
+          cp -R templates_extract/templates/* "$TEMPLATES_DIR/"
+          ls "$TEMPLATES_DIR"
+
+      - name: Import project and run self-test
+        run: |
+          set -euo pipefail
+          "$GODOT_BIN" --headless --path shooter/project --import
+          "$GODOT_BIN" --headless --path shooter/project -- --self-test
+
+      - name: Export iOS Xcode project (export project only)
+        run: |
+          set -euo pipefail
+          mkdir -p shooter/build/ios
+          "$GODOT_BIN" --headless --path shooter/project --export-release "iOS" ../build/ios/shui-tun-qiang-zhan.ipa
+          ls shooter/build/ios
+          grep -E "IPHONEOS_DEPLOYMENT_TARGET|PRODUCT_BUNDLE_IDENTIFIER" shooter/build/ios/shui-tun-qiang-zhan.xcodeproj/project.pbxproj | sort | uniq -c
+
+      - name: Build unsigned .app with xcodebuild
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project shooter/build/ios/shui-tun-qiang-zhan.xcodeproj \
+            -scheme shui-tun-qiang-zhan \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath shooter/build/derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM= \
+            build
+
+      - name: Package Payload into unsigned .ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find shooter/build/derived/Build/Products -maxdepth 3 -name '*.app' | head -n 1)"
+          test -n "$APP_PATH"
+          echo "App: $APP_PATH"
+          rm -rf shooter/build/Payload shooter/build/shui-tun-qiang-zhan-unsigned.ipa
+          mkdir -p shooter/build/Payload
+          cp -R "$APP_PATH" shooter/build/Payload/
+          cd shooter/build
+          zip -qry shui-tun-qiang-zhan-unsigned.ipa Payload
+          ls -lh shui-tun-qiang-zhan-unsigned.ipa
+          unzip -l shui-tun-qiang-zhan-unsigned.ipa | head -n 30
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shui-tun-qiang-zhan-unsigned-ipa
+          path: shooter/build/shui-tun-qiang-zhan-unsigned.ipa
+          if-no-files-found: error
